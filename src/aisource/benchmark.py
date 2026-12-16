@@ -6,10 +6,68 @@ have been agreed upon.
 
 from __future__ import annotations
 
+import json
+import shutil
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 from .config import find_placeholders, load_config
+
+ERDA_URL = "https://sid.erda.dk"
+ERDA_SHARE = "dd7pdnWvOQ"
+
+
+def download_mcpl(
+    names: list[str] | None = None, data_dir: str | Path = "datasets/reference"
+) -> list[Path]:
+    """Download MCPL files from the public ERDA share into ``data_dir``.
+
+    ``names`` selects files by name with or without the ``.mcpl``/``.mcpl.gz``
+    suffix, e.g. ``["d1b", "odin_wfm"]``; ``None`` downloads every MCPL file.
+    Files already present are skipped. Returns the local paths of the selection.
+    """
+
+    listing_url = (
+        f"{ERDA_URL}/cgi-sid/ls.py?share_id={ERDA_SHARE}&current_dir=.&flags=r&output_format=json"
+    )
+    with urllib.request.urlopen(listing_url) as response:
+        listing = json.load(response)
+
+    # Recursive listing of the share; keep only MCPL files, keyed by bare name.
+    available = {
+        entry["name"].removesuffix(".gz").removesuffix(".mcpl"): entry["rel_path"]
+        for block in listing
+        if block["object_type"] == "dir_listings"
+        for directory in block["dir_listings"]
+        for entry in directory["entries"]
+        if entry["type"] == "file" and entry["name"].endswith((".mcpl", ".mcpl.gz"))
+    }
+    if names is None:
+        selected = list(available)
+    else:
+        selected = [name.removesuffix(".gz").removesuffix(".mcpl") for name in names]
+        unknown = sorted(set(selected) - available.keys())
+        if unknown:
+            raise ValueError(
+                f"not on ERDA: {', '.join(unknown)}; available: {', '.join(sorted(available))}"
+            )
+
+    data_dir = Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name in selected:
+        rel_path = available[name]
+        target = data_dir / Path(rel_path).name
+        if not target.exists():
+            # Download to .part, then rename: an interrupted download never looks complete.
+            partial = target.with_name(target.name + ".part")
+            url = f"{ERDA_URL}/share_redirect/{ERDA_SHARE}/{rel_path}"
+            with urllib.request.urlopen(url) as response, partial.open("wb") as out:
+                shutil.copyfileobj(response, out, 1 << 20)
+            partial.rename(target)
+        paths.append(target)
+    return paths
 
 
 def run_benchmark(config_or_path: dict[str, Any] | str | Path) -> dict[str, Any]:

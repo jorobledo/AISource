@@ -33,3 +33,37 @@ def test_benchmark_stays_unimplemented_without_models():
     config["preprocessing"]["weight_handling"] = "ignore"
     with pytest.raises(NotImplementedError, match="no models"):
         run_benchmark(config)
+
+
+def test_download_mcpl_selects_only_requested_mcpl_files(tmp_path, monkeypatch):
+    import io
+    import json
+
+    from aisource import benchmark
+
+    entries = [
+        {"type": "file", "name": "README.md", "rel_path": "d1b/README.md"},
+        {"type": "file", "name": "d1b.mcpl.gz", "rel_path": "d1b/d1b.mcpl.gz"},
+        {"type": "file", "name": "odin_wfm.mcpl.gz", "rel_path": "ODIN/odin_wfm.mcpl.gz"},
+    ]
+    listing = [{"object_type": "dir_listings", "dir_listings": [{"entries": entries}]}]
+    requested = []
+
+    def fake_urlopen(url):
+        requested.append(url)
+        if "ls.py" in url:
+            return io.BytesIO(json.dumps(listing).encode())
+        return io.BytesIO(b"mcpl")
+
+    monkeypatch.setattr(benchmark.urllib.request, "urlopen", fake_urlopen)
+
+    paths = benchmark.download_mcpl(["odin_wfm.mcpl.gz"], tmp_path)
+    assert paths == [tmp_path / "odin_wfm.mcpl.gz"]
+    assert paths[0].read_bytes() == b"mcpl"
+    assert requested[-1].endswith("/ODIN/odin_wfm.mcpl.gz")
+
+    assert len(benchmark.download_mcpl(None, tmp_path)) == 2
+    assert not any("README" in url for url in requested)
+
+    with pytest.raises(ValueError, match="not on ERDA: nope"):
+        benchmark.download_mcpl(["nope"], tmp_path)
