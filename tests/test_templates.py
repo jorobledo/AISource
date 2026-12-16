@@ -131,3 +131,26 @@ def test_train_models_trains_one_model_per_file_on_weighted_resamples():
     assert np.all(model.train[:, 0] >= 50) and np.all(model.validation[:, 0] >= 50)
     assert np.all(model.train[:, 1] == 2.0)
     assert not set(model.train[:, 0]) & set(model.validation[:, 0])
+
+
+def test_evaluate_models_compares_samples_with_unseen_weighted_particles():
+    import types
+
+    import numpy as np
+
+    from aisource.benchmark import evaluate_models
+
+    rng = np.random.default_rng(0)
+    n = 600
+    fields = {f: rng.normal(size=n) for f in ["y", "ux", "uy", "uz", "time"]}
+    x = np.r_[np.full(200, 100.0), rng.normal(size=400)]
+    weight = np.r_[np.ones(200), np.where(np.arange(400) < 200, 0.0, 1.0)]
+    ekin = 1e-9 * rng.normal(size=n)
+    block = types.SimpleNamespace(x=x, z=np.full(n, 5.0), ekin=ekin, weight=weight, **fields)
+    source = types.SimpleNamespace(particle_blocks=[block], rewind=lambda: None)
+    model = types.SimpleNamespace(sample=lambda k: rng.normal(size=(k, 8)))
+
+    results = evaluate_models({"a": model}, {"a": source}, n_neutrons=300, n_skip=200)
+    assert set(results["a"]) >= {"mmd_rbf_squared", "c2st_accuracy", "energy_distance"}
+    with pytest.raises(ValueError, match="only 400 particles"):
+        evaluate_models({"a": model}, {"a": source}, n_neutrons=500, n_skip=200)

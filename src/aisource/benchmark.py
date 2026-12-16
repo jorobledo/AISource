@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from .config import find_placeholders, load_config
+from .metrics import evaluate
 from .models import BaseGenerator, Particle
 
 ERDA_URL = "https://sid.erda.dk"
@@ -131,6 +132,37 @@ def train_models(
         model.fit(train, validation)
         models[name] = model
     return models
+
+
+def evaluate_models(
+    models: dict[str, BaseGenerator],
+    mcpl_files: dict[str, Any],
+    n_neutrons: int = 100_000,
+    n_skip: int = 1_000_000,
+    seed: int = 17,
+) -> dict[str, dict[str, Any]]:
+    """Sample ``n_neutrons`` from each model and compute ``metrics.evaluate``.
+
+    The reference for ``models[name]`` is ``n_neutrons`` particles of
+    ``mcpl_files[name]`` after the first ``n_skip`` (the training particles),
+    resampled in proportion to their weights. Columns constant in the reference
+    (e.g. z on a scoring plane) are left out, since they make the covariance
+    singular. Returns the metrics keyed by name.
+    """
+
+    rng = np.random.default_rng(seed)
+    results = {}
+    for name, model in models.items():
+        data, weights = read_mcpl(mcpl_files[name], n_skip + n_neutrons)
+        data, weights = data[n_skip:], weights[n_skip:]
+        if len(data) < n_neutrons:
+            raise ValueError(f"{name} has only {len(data):,} particles after the first {n_skip:,}")
+        reference = data[rng.choice(len(data), size=n_neutrons, p=weights / weights.sum())]
+        # ponytail: dropping constant columns ignores model error in them; check those separately.
+        varying = reference.std(axis=0) > 0
+        generated = model.sample(n_neutrons)
+        results[name] = evaluate(reference[:, varying], generated[:, varying], seed=seed)
+    return results
 
 
 def plot_mcpl_correlations(
