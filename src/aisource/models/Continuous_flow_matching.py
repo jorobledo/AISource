@@ -1,6 +1,5 @@
 """Continuous flow matching generator for particle phase space.
 
-
 A velocity network is trained with the straight-line flow matching objective
 to transport standard normal noise to the training data. Sampling integrates
 the learned velocity field from ``t = 0`` to ``t = 1`` with explicit Euler
@@ -21,29 +20,12 @@ from .base import BaseGenerator, Particle
 from .preprocessing import GaussRankTransform
 
 
-def sample_time(batch_size: int, device: torch.device | str) -> torch.Tensor:
-    """Draw training times: 70% uniform, 20% near one, 10% near zero."""
-
-    def uniform() -> torch.Tensor:
-        return torch.rand(batch_size, 1, device=device)
-
-    mode = uniform()
-    t_near_1 = 1.0 - uniform().pow(2)
-    t_near_0 = uniform().pow(2)
-    return torch.where(
-        mode < 0.70, uniform(), torch.where(mode < 0.90, t_near_1, t_near_0)
-    )
-
-
 class ContinuousFlowMatching(BaseGenerator):
     """Flow matching generator with an exponential-moving-average velocity network.
 
     ``fit`` trains for ``steps`` mini-batches, tracks the validation loss of the
     EMA network every ``eval_every`` steps, and keeps the best EMA weights.
     Training and validation losses are stored in ``losses`` and ``val_losses``.
-
-    Without a ``validation`` array, rows (at most a tenth of the
-    training rows) are held out from ``train``.
     """
 
     def __init__(
@@ -70,7 +52,6 @@ class ContinuousFlowMatching(BaseGenerator):
         self.batch_size = batch_size
         self.ema_decay = ema_decay
         self.eval_every = eval_every
-        self.device = device
         self.losses: list[float] = []
         self.val_losses: list[tuple[int, float]] = []
 
@@ -83,7 +64,7 @@ class ContinuousFlowMatching(BaseGenerator):
         val_x1 = self._to_tensor(self.transform.transform(validation))
 
         model = self._build_network()
-        ema = copy.deepcopy(model).eval().requires_grad_(False)
+        ema = copy.deepcopy(model).requires_grad_(False)
         optimizer = torch.optim.Adam(model.parameters(), lr=self.lr)
 
         val_x0 = torch.randn(val_x1.shape, device=self.device)
@@ -97,12 +78,14 @@ class ContinuousFlowMatching(BaseGenerator):
             )
             x1 = train_x[index]
             x0 = torch.randn(x1.shape, device=self.device)
-            t = sample_time(self.batch_size, self.device)
+            t = self._sample_time()
             loss = self._loss(model, x0, x1, t)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-            self._update_ema(ema, model)
+            with torch.no_grad():
+                for p_ema, p in zip(ema.parameters(), model.parameters(), strict=True):
+                    p_ema.lerp_(p, 1.0 - self.ema_decay)
             self.losses.append(loss.item())
 
             if step % self.eval_every == 0 or step == self.steps - 1:
@@ -133,11 +116,11 @@ class ContinuousFlowMatching(BaseGenerator):
         net = nn.ModuleDict(
             {
                 "time_mlp": nn.Sequential(
-                    nn.Linear(1, 64),
+                    nn.Linear(1, w),
                     nn.SiLU(),
-                    nn.Linear(64, 64),
+                    nn.Linear(w, w),
                     nn.SiLU(),
-                    nn.Linear(64, w),
+                    nn.Linear(w, w),
                 ),
                 "in_proj": nn.Linear(self.ndim, w),
                 "blocks": nn.ModuleList(
@@ -160,10 +143,10 @@ class ContinuousFlowMatching(BaseGenerator):
     @staticmethod
     def _velocity(net: nn.ModuleDict, x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         """Predict the flow velocity ``v(x, t)``; each block is FiLM-modulated by ``t``."""
-        e = net.time_mlp(t)
-        x = net.in_proj(x) + e
+        t_emb = net.time_mlp(t)
+        x = net.in_proj(x) + t_emb
         for block in net.blocks:
-            scale, shift = block.emb(e).chunk(2, dim=-1)
+            scale, shift = block.emb(t_emb).chunk(2, dim=-1)
             x = x + block.fc2(F.silu(block.fc1(x * (1.0 + scale) + shift)))
         return net.out(x)
 
@@ -177,12 +160,20 @@ class ContinuousFlowMatching(BaseGenerator):
     def _integrate(self, x: torch.Tensor) -> torch.Tensor:
         """Integrate the velocity field from noise to data with Euler steps."""
         dt = 1.0 / self.sampling_steps
-        times = torch.linspace(0, 1, self.sampling_steps, device=self.device)
+        times = torch.arange(self.sampling_steps, device=self.device) * dt
         for t in times:
             x = x + dt * self._velocity(self.model, x, t.view(1, 1))
         return x
 
-    def _update_ema(self, ema: nn.Module, model: nn.Module) -> None:
-        with torch.no_grad():
-            for p_ema, p in zip(ema.parameters(), model.parameters(), strict=True):
-                p_ema.mul_(self.ema_decay).add_(p, alpha=1.0 - self.ema_decay)
+    def _sample_time(self) -> torch.Tensor:
+        """Draw training times: 70% uniform, 20% near one, 10% near zero."""
+
+        def uniform() -> torch.Tensor:
+            return torch.rand(self.batch_size, 1, device=self.device)
+
+        mode = uniform()
+        t_near_1 = 1.0 - uniform().pow(2)
+        t_near_0 = uniform().pow(2)
+        return torch.where(
+            mode < 0.70, uniform(), torch.where(mode < 0.90, t_near_1, t_near_0)
+        )
