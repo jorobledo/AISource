@@ -70,3 +70,28 @@ def test_load_mcpl_opens_only_requested_mcpl_files(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="not on ERDA: nope"):
         benchmark.load_mcpl(["nope"], tmp_path)
+
+
+def test_plot_mcpl_correlations_fills_the_lower_triangle():
+    pytest.importorskip("matplotlib")
+    import types
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import numpy as np
+
+    from aisource.benchmark import plot_mcpl_correlations
+
+    rng = np.random.default_rng(0)
+    fields = ["x", "y", "z", "ux", "uy", "uz", "time", "ekin", "weight"]
+    blocks = [types.SimpleNamespace(**{f: rng.random(100) for f in fields}) for _ in range(3)]
+    source = types.SimpleNamespace(particle_blocks=blocks, rewind=lambda: None)
+
+    fig = plot_mcpl_correlations(source, n_vars=3, n_particles=250)
+    visible = [ax for ax in fig.axes if ax.axison]
+    assert len(visible) == 6
+    assert [ax.get_xlabel() for ax in fig.axes[-3:]] == ["x [cm]", "y [cm]", "z [cm]"]
+    assert "first 250 particles" in fig._suptitle.get_text()
+    with pytest.raises(ValueError, match="n_vars"):
+        plot_mcpl_correlations(source, n_vars=9)

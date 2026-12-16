@@ -12,6 +12,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from .config import find_placeholders, load_config
 
 ERDA_URL = "https://sid.erda.dk"
@@ -71,6 +73,61 @@ def load_mcpl(
             partial.rename(target)
         files[name] = mcpl.MCPLFile(target)
     return files
+
+
+MCPL_LABELS = ["x [cm]", "y [cm]", "z [cm]", "ux", "uy", "uz", "t [ms]", "E [meV]"]
+
+
+def plot_mcpl_correlations(
+    mcpl_file: Any, n_vars: int = 8, n_particles: int = 100_000, title: str = ""
+) -> Any:
+    """Plot weighted pairwise histograms of the first ``n_vars`` MCPL variables.
+
+    Uses the first ``n_particles`` of ``mcpl_file``. The variables, in order, are
+    ``MCPL_LABELS``. The lower triangle of an ``n_vars`` x ``n_vars`` grid holds
+    2D histograms with a log colour scale, the diagonal 1D histograms. Returns
+    the figure. Needs the ``viz`` extra.
+    """
+
+    import matplotlib.pyplot as plt
+
+    if not 1 <= n_vars <= len(MCPL_LABELS):
+        raise ValueError(f"n_vars must be between 1 and {len(MCPL_LABELS)}")
+    data, weights = [], []
+    for block in mcpl_file.particle_blocks:
+        columns = [block.x, block.y, block.z, block.ux, block.uy, block.uz, block.time]
+        data.append(np.column_stack([*columns, 1e9 * block.ekin]))
+        weights.append(block.weight)
+        if sum(map(len, weights)) >= n_particles:
+            break
+    mcpl_file.rewind()
+    data = np.concatenate(data)[:n_particles, :n_vars]
+    weights = np.concatenate(weights)[:n_particles]
+
+    fig, axes = plt.subplots(
+        n_vars, n_vars, figsize=(2 * n_vars, 2 * n_vars), sharex="col", squeeze=False
+    )
+    for row in range(n_vars):
+        for col in range(n_vars):
+            ax = axes[row, col]
+            if col > row:
+                ax.set_axis_off()
+                continue
+            if col == row:
+                ax.hist(data[:, col], bins=50, weights=weights, histtype="step")
+            else:
+                ax.hist2d(data[:, col], data[:, row], bins=50, weights=weights, norm="log")
+                if col == 0:
+                    ax.set_ylabel(MCPL_LABELS[row])
+                else:
+                    ax.tick_params(labelleft=False)
+            if row == n_vars - 1:
+                ax.set_xlabel(MCPL_LABELS[col])
+            else:
+                ax.tick_params(labelbottom=False)
+    fig.suptitle(f"{title}: first {len(data):,} particles, weighted".lstrip(": "))
+    fig.tight_layout()
+    return fig
 
 
 def run_benchmark(config_or_path: dict[str, Any] | str | Path) -> dict[str, Any]:
