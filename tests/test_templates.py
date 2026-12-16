@@ -38,6 +38,8 @@ def test_benchmark_stays_unimplemented_without_models():
 def test_load_mcpl_opens_only_requested_mcpl_files(tmp_path, monkeypatch):
     import io
     import json
+    import sys
+    import types
 
     from aisource import benchmark
 
@@ -56,7 +58,7 @@ def test_load_mcpl_opens_only_requested_mcpl_files(tmp_path, monkeypatch):
         return io.BytesIO(b"mcpl")
 
     monkeypatch.setattr(benchmark.urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(benchmark.mcpl, "MCPLFile", lambda path: path)
+    monkeypatch.setitem(sys.modules, "mcpl", types.SimpleNamespace(MCPLFile=lambda path: path))
 
     files = benchmark.load_mcpl(["odin_wfm.mcpl.gz"], tmp_path)
     assert files == {"odin_wfm": tmp_path / "odin_wfm.mcpl.gz"}
