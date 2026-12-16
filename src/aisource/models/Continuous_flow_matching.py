@@ -21,59 +21,6 @@ from .base import BaseGenerator, Particle
 from .preprocessing import GaussRankTransform
 
 
-class ResBlock(nn.Module):
-    """Residual MLP block modulated by a conditioning embedding."""
-
-    def __init__(self, width: int, emb_dim: int) -> None:
-        super().__init__()
-        self.emb = nn.Linear(emb_dim, 2 * width)
-        self.fc1 = nn.Linear(width, 4 * width)
-        self.fc2 = nn.Linear(4 * width, width)
-
-    def forward(self, x: torch.Tensor, e: torch.Tensor) -> torch.Tensor:
-        scale, shift = self.emb(e).chunk(2, dim=-1)
-        y = x * (1.0 + scale) + shift
-        y = self.fc2(F.silu(self.fc1(y)))
-        return x + y
-
-
-class VelocityField(nn.Module):
-    """Network predicting the flow velocity ``v(x, t)``."""
-
-    def __init__(self, input_dim: int = 12, width: int = 64, depth: int = 3) -> None:
-        super().__init__()
-        self.input_dim = input_dim
-        self.time_mlp = nn.Sequential(
-            nn.Linear(1, 64),
-            nn.SiLU(),
-            nn.Linear(64, 64),
-            nn.SiLU(),
-            nn.Linear(64, width),
-        )
-        self.in_proj = nn.Linear(input_dim, width)
-        self.blocks = nn.ModuleList([ResBlock(width, width) for _ in range(depth)])
-        self.out = nn.Sequential(nn.SiLU(), nn.Linear(width, input_dim))
-        nn.init.zeros_(self.out[-1].weight)
-        nn.init.zeros_(self.out[-1].bias)
-
-    def forward(self, x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        e = self.time_mlp(t)
-        x = self.in_proj(x) + e
-        for block in self.blocks:
-            x = block(x, e)
-        return self.out(x)
-
-
-def flow_matching_loss(
-    model: nn.Module, x0: torch.Tensor, x1: torch.Tensor, t: torch.Tensor
-) -> torch.Tensor:
-    """Mean squared error to the straight-line velocity ``x1 - x0``."""
-
-    xt = (1 - t) * x0 + t * x1
-    v_pred = model(xt, t)
-    return ((v_pred - (x1 - x0)) ** 2).mean(dim=-1).mean()
-
-
 def sample_time(batch_size: int, device: torch.device | str) -> torch.Tensor:
     """Draw training times: 70% uniform, 20% near one, 10% near zero."""
 
@@ -135,7 +82,7 @@ class ContinuousFlowMatching(BaseGenerator):
         train_x = self._to_tensor(self.transform.transform(train))
         val_x1 = self._to_tensor(self.transform.transform(validation))
 
-        model = VelocityField(self.ndim, self.width, self.depth).to(self.device)
+        model = self._build_network()
         ema = copy.deepcopy(model).eval().requires_grad_(False)
         optimizer = torch.optim.Adam(model.parameters(), lr=self.lr)
 
@@ -151,7 +98,7 @@ class ContinuousFlowMatching(BaseGenerator):
             x1 = train_x[index]
             x0 = torch.randn(x1.shape, device=self.device)
             t = sample_time(self.batch_size, self.device)
-            loss = flow_matching_loss(model, x0, x1, t)
+            loss = self._loss(model, x0, x1, t)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -160,7 +107,7 @@ class ContinuousFlowMatching(BaseGenerator):
 
             if step % self.eval_every == 0 or step == self.steps - 1:
                 with torch.no_grad():
-                    val_loss = flow_matching_loss(ema, val_x0, val_x1, val_t).item()
+                    val_loss = self._loss(ema, val_x0, val_x1, val_t).item()
                 self.val_losses.append((step, val_loss))
                 if val_loss < best_loss:
                     best_loss = val_loss
@@ -180,12 +127,59 @@ class ContinuousFlowMatching(BaseGenerator):
         samples = np.concatenate(batches) if batches else np.empty((0, self.ndim))
         return self.transform.inverse_transform(samples).astype(np.float32)
 
+    def _build_network(self) -> nn.ModuleDict:
+        """Velocity network: time embedding, input projection, residual blocks."""
+        w = self.width
+        net = nn.ModuleDict(
+            {
+                "time_mlp": nn.Sequential(
+                    nn.Linear(1, 64),
+                    nn.SiLU(),
+                    nn.Linear(64, 64),
+                    nn.SiLU(),
+                    nn.Linear(64, w),
+                ),
+                "in_proj": nn.Linear(self.ndim, w),
+                "blocks": nn.ModuleList(
+                    nn.ModuleDict(
+                        {
+                            "emb": nn.Linear(w, 2 * w),
+                            "fc1": nn.Linear(w, 4 * w),
+                            "fc2": nn.Linear(4 * w, w),
+                        }
+                    )
+                    for _ in range(self.depth)
+                ),
+                "out": nn.Sequential(nn.SiLU(), nn.Linear(w, self.ndim)),
+            }
+        )
+        nn.init.zeros_(net.out[-1].weight)
+        nn.init.zeros_(net.out[-1].bias)
+        return net.to(self.device)
+
+    @staticmethod
+    def _velocity(net: nn.ModuleDict, x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        """Predict the flow velocity ``v(x, t)``; each block is FiLM-modulated by ``t``."""
+        e = net.time_mlp(t)
+        x = net.in_proj(x) + e
+        for block in net.blocks:
+            scale, shift = block.emb(e).chunk(2, dim=-1)
+            x = x + block.fc2(F.silu(block.fc1(x * (1.0 + scale) + shift)))
+        return net.out(x)
+
+    def _loss(
+        self, net: nn.ModuleDict, x0: torch.Tensor, x1: torch.Tensor, t: torch.Tensor
+    ) -> torch.Tensor:
+        """Mean squared error to the straight-line velocity ``x1 - x0``."""
+        xt = (1 - t) * x0 + t * x1
+        return ((self._velocity(net, xt, t) - (x1 - x0)) ** 2).mean()
+
     def _integrate(self, x: torch.Tensor) -> torch.Tensor:
         """Integrate the velocity field from noise to data with Euler steps."""
         dt = 1.0 / self.sampling_steps
         times = torch.linspace(0, 1, self.sampling_steps, device=self.device)
         for t in times:
-            x = x + dt * self.model(x, t.view(1, 1))
+            x = x + dt * self._velocity(self.model, x, t.view(1, 1))
         return x
 
     def _update_ema(self, ema: nn.Module, model: nn.Module) -> None:

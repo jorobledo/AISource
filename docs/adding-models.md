@@ -17,4 +17,4 @@ Do not add placeholder model names before implementations exist.
 |---|---|---|
 | `aisource.models.Continuous_flow_matching` | `ContinuousFlowMatching` | `pip install -e ".[torch]"` |
 
-`ContinuousFlowMatching` trains a velocity network with the flow matching objective and samples by Euler integration. Features are Gauss rank transformed internally, so `sample` returns rows in the original feature space. After `fit`, the EMA velocity network with the best validation loss is available as `model.model`; no checkpoint file format is defined yet.
+`ContinuousFlowMatching` trains a velocity network with the flow matching objective and samples by Euler integration. Features are Gauss rank transformed internally, so `sample` returns rows in the original feature space. After `fit`, the EMA velocity network with the best validation loss is available as `model.model` (an `nn.ModuleDict`); no checkpoint file format is defined yet.
