@@ -97,8 +97,9 @@ def test_plot_mcpl_correlations_fills_the_lower_triangle():
         plot_mcpl_correlations(source, n_vars=9)
 
 
-def test_train_models_trains_one_model_per_file_on_weighted_resamples():
+def test_train_models_trains_every_model_on_every_file_on_weighted_resamples():
     import types
+    from functools import partial
 
     import numpy as np
 
@@ -123,9 +124,11 @@ def test_train_models_trains_one_model_per_file_on_weighted_resamples():
         def sample(self, n):
             return np.zeros((n, self.ndim))
 
-    models = train_models(Recorder, {"a": fake_file(1.0), "b": fake_file(2.0)}, tag="t")
-    assert models.keys() == {"a", "b"}
-    model = models["b"]
+    classes = {"r1": partial(Recorder, tag="t"), "r2": partial(Recorder, tag="u")}
+    models = train_models(classes, {"a": fake_file(1.0), "b": fake_file(2.0)})
+    assert models.keys() == {"r1", "r2"} and models["r1"].keys() == {"a", "b"}
+    assert np.array_equal(models["r1"]["b"].train, models["r2"]["b"].train)
+    model = models["r1"]["b"]
     assert model.tag == "t" and model.ndim == 8
     assert model.train.shape == (90, 8) and model.validation.shape == (10, 8)
     assert np.all(model.train[:, 0] >= 50) and np.all(model.validation[:, 0] >= 50)
@@ -150,13 +153,13 @@ def test_evaluate_models_compares_samples_with_unseen_weighted_particles():
     source = types.SimpleNamespace(particle_blocks=[block], rewind=lambda: None)
     model = types.SimpleNamespace(sample=lambda k: rng.normal(size=(k, 8)))
 
-    results = evaluate_models({"a": model}, {"a": source}, n_neutrons=300, n_skip=200)
-    assert set(results["a"]) >= {"mmd_rbf_squared", "c2st_accuracy", "energy_distance"}
+    results = evaluate_models({"m": {"a": model}}, {"a": source}, n_neutrons=300, n_skip=200)
+    assert set(results["m"]["a"]) >= {"mmd_rbf_squared", "c2st_accuracy", "energy_distance"}
     with pytest.raises(ValueError, match="only 400 particles"):
-        evaluate_models({"a": model}, {"a": source}, n_neutrons=500, n_skip=200)
+        evaluate_models({"m": {"a": model}}, {"a": source}, n_neutrons=500, n_skip=200)
 
 
-def test_plot_metrics_has_one_panel_per_metric_and_one_point_per_dataset():
+def test_plot_metrics_is_a_models_by_metrics_grid():
     pytest.importorskip("matplotlib")
     import matplotlib
 
@@ -164,8 +167,9 @@ def test_plot_metrics_has_one_panel_per_metric_and_one_point_per_dataset():
     from aisource.benchmark import plot_metrics
 
     metrics = {f"m{i}": float(i) for i in range(7)}
-    fig = plot_metrics({"a": metrics, "b": metrics})
-    used = [ax for ax in fig.axes if ax.axison]
-    assert [ax.get_title() for ax in used] == list(metrics)
-    assert all(len(ax.lines[0].get_xdata()) == 2 for ax in used)
-    assert len(fig.axes) == 9
+    per_dataset = {"a": metrics, "b": metrics}
+    fig = plot_metrics({"CFM": per_dataset, "NSF": per_dataset, "X": per_dataset})
+    assert len(fig.axes) == 3 * 7
+    assert [ax.get_title() for ax in fig.axes[:7]] == list(metrics)
+    assert [ax.get_ylabel() for ax in fig.axes[::7]] == ["CFM", "NSF", "X"]
+    assert all(len(ax.lines[0].get_xdata()) == 2 for ax in fig.axes)

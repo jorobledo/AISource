@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import shutil
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -100,25 +101,27 @@ def read_mcpl(mcpl_file: Any, n_particles: int | None = None) -> tuple[np.ndarra
 
 
 def train_models(
-    model_class: type[BaseGenerator],
+    model_classes: dict[str, Callable[[Particle], BaseGenerator]],
     mcpl_files: dict[str, Any],
     n_particles: int | None = 1_000_000,
     validation_fraction: float = 0.1,
     seed: int = 0,
-    **model_kwargs: Any,
-) -> dict[str, BaseGenerator]:
-    """Train one ``model_class`` per MCPL file and return them keyed by file name.
+) -> dict[str, dict[str, BaseGenerator]]:
+    """Train every model in ``model_classes`` on every MCPL file.
 
+    ``model_classes`` maps a label to a model class or to a constructor with
+    settings, e.g. ``{"CFM": partial(ContinuousFlowMatching, steps=10_000)}``.
     Each file's first ``n_particles`` are split at random into training and
     validation particles; each part is then resampled with replacement in
     proportion to the weights, giving unweighted rows with the weighted
-    distribution. ``model_kwargs`` go to the model constructor.
+    distribution. All models see the same rows. Returns
+    ``{label: {file name: trained model}}``.
     """
 
     # ponytail: resampling repeats heavy particles; pass weights to fit once models take them.
     rng = np.random.default_rng(seed)
     particle = Particle(MCPL_FEATURES, "neutron")
-    models = {}
+    models: dict[str, dict[str, BaseGenerator]] = {label: {} for label in model_classes}
     for name, mcpl_file in mcpl_files.items():
         data, weights = read_mcpl(mcpl_file, n_particles)
         order = rng.permutation(len(data))
@@ -127,41 +130,44 @@ def train_models(
             data[rng.choice(rows, size=len(rows), p=weights[rows] / weights[rows].sum())]
             for rows in (order[n_validation:], order[:n_validation])
         )
-        print(f"training {model_class.__name__} on {name}: {len(train):,} rows")
-        model = model_class(particle, **model_kwargs)
-        model.fit(train, validation)
-        models[name] = model
+        for label, model_class in model_classes.items():
+            print(f"training {label} on {name}: {len(train):,} rows")
+            model = model_class(particle)
+            model.fit(train, validation)
+            models[label][name] = model
     return models
 
 
 def evaluate_models(
-    models: dict[str, BaseGenerator],
+    models: dict[str, dict[str, BaseGenerator]],
     mcpl_files: dict[str, Any],
     n_neutrons: int = 100_000,
     n_skip: int = 1_000_000,
     seed: int = 17,
-) -> dict[str, dict[str, Any]]:
-    """Sample ``n_neutrons`` from each model and compute ``metrics.evaluate``.
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Sample ``n_neutrons`` from each trained model and compute ``metrics.evaluate``.
 
-    The reference for ``models[name]`` is ``n_neutrons`` particles of
-    ``mcpl_files[name]`` after the first ``n_skip`` (the training particles),
-    resampled in proportion to their weights. Columns constant in the reference
-    (e.g. z on a scoring plane) are left out, since they make the covariance
-    singular. Returns the metrics keyed by name.
+    ``models`` is the output of ``train_models``. The reference for a file is
+    ``n_neutrons`` of its particles after the first ``n_skip`` (the training
+    particles), resampled in proportion to their weights, and is shared by all
+    models. Columns constant in the reference (e.g. z on a scoring plane) are
+    left out, since they make the covariance singular. Returns
+    ``{label: {file name: metrics}}``.
     """
 
     rng = np.random.default_rng(seed)
-    results = {}
-    for name, model in models.items():
-        data, weights = read_mcpl(mcpl_files[name], n_skip + n_neutrons)
+    results: dict[str, dict[str, dict[str, Any]]] = {label: {} for label in models}
+    for name, mcpl_file in mcpl_files.items():
+        data, weights = read_mcpl(mcpl_file, n_skip + n_neutrons)
         data, weights = data[n_skip:], weights[n_skip:]
         if len(data) < n_neutrons:
             raise ValueError(f"{name} has only {len(data):,} particles after the first {n_skip:,}")
         reference = data[rng.choice(len(data), size=n_neutrons, p=weights / weights.sum())]
         # ponytail: dropping constant columns ignores model error in them; check those separately.
         varying = reference.std(axis=0) > 0
-        generated = model.sample(n_neutrons)
-        results[name] = evaluate(reference[:, varying], generated[:, varying], seed=seed)
+        for label, trained in models.items():
+            generated = trained[name].sample(n_neutrons)
+            results[label][name] = evaluate(reference[:, varying], generated[:, varying], seed=seed)
     return results
 
 
@@ -209,26 +215,37 @@ def plot_mcpl_correlations(
     return fig
 
 
-def plot_metrics(results: dict[str, dict[str, Any]], n_cols: int = 3) -> Any:
-    """Plot each metric of ``evaluate_models`` results in its own panel.
+def plot_metrics(results: dict[str, dict[str, dict[str, Any]]]) -> Any:
+    """Plot ``evaluate_models`` results as a models x metrics grid of panels.
 
-    Each panel has one point per dataset. Returns the figure. Needs the ``viz``
+    Each panel has one point per dataset; panels in a column share the y-axis,
+    so models can be compared per metric. Returns the figure. Needs the ``viz``
     extra.
     """
 
     import matplotlib.pyplot as plt
 
-    names = list(results)
-    metrics = list(results[names[0]])
-    n_cols = min(n_cols, len(metrics))
-    n_rows = -(-len(metrics) // n_cols)
-    fig, axes = plt.subplots(n_rows, n_cols, figsize=(4 * n_cols, 3 * n_rows), squeeze=False)
-    for ax, metric in zip(axes.flat, metrics, strict=False):
-        ax.plot(names, [results[name][metric] for name in names], "o")
-        ax.set_title(metric)
+    labels = list(results)
+    names = list(results[labels[0]])
+    metrics = list(results[labels[0]][names[0]])
+    fig, axes = plt.subplots(
+        len(labels),
+        len(metrics),
+        figsize=(3 * len(metrics), 2.5 * len(labels) + 1),
+        sharex=True,
+        sharey="col",
+        squeeze=False,
+    )
+    for row, label in enumerate(labels):
+        for col, metric in enumerate(metrics):
+            ax = axes[row, col]
+            ax.plot(names, [results[label][name][metric] for name in names], "o")
+            if row == 0:
+                ax.set_title(metric)
+            if col == 0:
+                ax.set_ylabel(label)
+    for ax in axes[-1]:
         ax.tick_params(axis="x", labelrotation=45)
-    for ax in axes.flat[len(metrics) :]:
-        ax.set_axis_off()
     fig.tight_layout()
     return fig
 
