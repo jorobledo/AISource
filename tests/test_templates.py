@@ -154,3 +154,18 @@ def test_evaluate_models_compares_samples_with_unseen_weighted_particles():
     assert set(results["a"]) >= {"mmd_rbf_squared", "c2st_accuracy", "energy_distance"}
     with pytest.raises(ValueError, match="only 400 particles"):
         evaluate_models({"a": model}, {"a": source}, n_neutrons=500, n_skip=200)
+
+
+def test_plot_metrics_has_one_panel_per_metric_and_one_point_per_dataset():
+    pytest.importorskip("matplotlib")
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from aisource.benchmark import plot_metrics
+
+    metrics = {f"m{i}": float(i) for i in range(7)}
+    fig = plot_metrics({"a": metrics, "b": metrics})
+    used = [ax for ax in fig.axes if ax.axison]
+    assert [ax.get_title() for ax in used] == list(metrics)
+    assert all(len(ax.lines[0].get_xdata()) == 2 for ax in used)
+    assert len(fig.axes) == 9

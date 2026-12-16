@@ -209,6 +209,30 @@ def plot_mcpl_correlations(
     return fig
 
 
+def plot_metrics(results: dict[str, dict[str, Any]], n_cols: int = 3) -> Any:
+    """Plot each metric of ``evaluate_models`` results in its own panel.
+
+    Each panel has one point per dataset. Returns the figure. Needs the ``viz``
+    extra.
+    """
+
+    import matplotlib.pyplot as plt
+
+    names = list(results)
+    metrics = list(results[names[0]])
+    n_cols = min(n_cols, len(metrics))
+    n_rows = -(-len(metrics) // n_cols)
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(4 * n_cols, 3 * n_rows), squeeze=False)
+    for ax, metric in zip(axes.flat, metrics, strict=False):
+        ax.plot(names, [results[name][metric] for name in names], "o")
+        ax.set_title(metric)
+        ax.tick_params(axis="x", labelrotation=45)
+    for ax in axes.flat[len(metrics) :]:
+        ax.set_axis_off()
+    fig.tight_layout()
+    return fig
+
+
 def run_benchmark(config_or_path: dict[str, Any] | str | Path) -> dict[str, Any]:
     """Validate a recipe and mark the future benchmark stages.
 
