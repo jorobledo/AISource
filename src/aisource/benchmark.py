@@ -20,10 +20,10 @@ ERDA_URL = "https://sid.erda.dk"
 ERDA_SHARE = "dd7pdnWvOQ"
 
 
-def download_mcpl(
+def load_mcpl(
     names: list[str] | None = None, data_dir: str | Path = "datasets/reference"
 ) -> dict[str, mcpl.MCPLFile]:
-    """Download MCPL files from the public ERDA share into ``data_dir`` and open them.
+    """Open MCPL files from the public ERDA share, downloading them into ``data_dir`` first.
 
     ``names`` selects files by name with or without the ``.mcpl``/``.mcpl.gz``
     suffix, e.g. ``["d1b", "odin_wfm"]``; ``None`` selects every MCPL file.

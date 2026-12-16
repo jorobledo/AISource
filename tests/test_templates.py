@@ -35,7 +35,7 @@ def test_benchmark_stays_unimplemented_without_models():
         run_benchmark(config)
 
 
-def test_download_mcpl_opens_only_requested_mcpl_files(tmp_path, monkeypatch):
+def test_load_mcpl_opens_only_requested_mcpl_files(tmp_path, monkeypatch):
     import io
     import json
 
@@ -58,13 +58,13 @@ def test_download_mcpl_opens_only_requested_mcpl_files(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmark.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(benchmark.mcpl, "MCPLFile", lambda path: path)
 
-    files = benchmark.download_mcpl(["odin_wfm.mcpl.gz"], tmp_path)
+    files = benchmark.load_mcpl(["odin_wfm.mcpl.gz"], tmp_path)
     assert files == {"odin_wfm": tmp_path / "odin_wfm.mcpl.gz"}
     assert files["odin_wfm"].read_bytes() == b"mcpl"
     assert requested[-1].endswith("/ODIN/odin_wfm.mcpl.gz")
 
-    assert benchmark.download_mcpl(None, tmp_path).keys() == {"d1b", "odin_wfm"}
+    assert benchmark.load_mcpl(None, tmp_path).keys() == {"d1b", "odin_wfm"}
     assert not any("README" in url for url in requested)
 
     with pytest.raises(ValueError, match="not on ERDA: nope"):
-        benchmark.download_mcpl(["nope"], tmp_path)
+        benchmark.load_mcpl(["nope"], tmp_path)
