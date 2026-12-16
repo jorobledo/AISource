@@ -12,6 +12,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import mcpl
+
 from .config import find_placeholders, load_config
 
 ERDA_URL = "https://sid.erda.dk"
@@ -20,12 +22,13 @@ ERDA_SHARE = "dd7pdnWvOQ"
 
 def download_mcpl(
     names: list[str] | None = None, data_dir: str | Path = "datasets/reference"
-) -> list[Path]:
-    """Download MCPL files from the public ERDA share into ``data_dir``.
+) -> dict[str, mcpl.MCPLFile]:
+    """Download MCPL files from the public ERDA share into ``data_dir`` and open them.
 
     ``names`` selects files by name with or without the ``.mcpl``/``.mcpl.gz``
-    suffix, e.g. ``["d1b", "odin_wfm"]``; ``None`` downloads every MCPL file.
-    Files already present are skipped. Returns the local paths of the selection.
+    suffix, e.g. ``["d1b", "odin_wfm"]``; ``None`` selects every MCPL file.
+    Files already present are not downloaded again. Returns the opened files
+    keyed by name without suffix.
     """
 
     listing_url = (
@@ -55,7 +58,7 @@ def download_mcpl(
 
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
-    paths = []
+    files = {}
     for name in selected:
         rel_path = available[name]
         target = data_dir / Path(rel_path).name
@@ -66,8 +69,8 @@ def download_mcpl(
             with urllib.request.urlopen(url) as response, partial.open("wb") as out:
                 shutil.copyfileobj(response, out, 1 << 20)
             partial.rename(target)
-        paths.append(target)
-    return paths
+        files[name] = mcpl.MCPLFile(target)
+    return files
 
 
 def run_benchmark(config_or_path: dict[str, Any] | str | Path) -> dict[str, Any]:
