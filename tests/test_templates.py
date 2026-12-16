@@ -95,3 +95,39 @@ def test_plot_mcpl_correlations_fills_the_lower_triangle():
     assert "first 250 particles" in fig._suptitle.get_text()
     with pytest.raises(ValueError, match="n_vars"):
         plot_mcpl_correlations(source, n_vars=9)
+
+
+def test_train_models_trains_one_model_per_file_on_weighted_resamples():
+    import types
+
+    import numpy as np
+
+    from aisource.benchmark import train_models
+    from aisource.models import BaseGenerator
+
+    def fake_file(value):
+        fields = {f: np.full(100, value, float) for f in ["y", "z", "ux", "uy", "uz", "time"]}
+        x = np.arange(100.0)
+        weight = np.where(x < 50, 0.0, 1.0)
+        block = types.SimpleNamespace(x=x, ekin=np.ones(100), weight=weight, **fields)
+        return types.SimpleNamespace(particle_blocks=[block], rewind=lambda: None)
+
+    class Recorder(BaseGenerator):
+        def __init__(self, particle, tag):
+            super().__init__(particle, "cpu", None)
+            self.tag = tag
+
+        def fit(self, train, validation):
+            self.train, self.validation = train, validation
+
+        def sample(self, n):
+            return np.zeros((n, self.ndim))
+
+    models = train_models(Recorder, {"a": fake_file(1.0), "b": fake_file(2.0)}, tag="t")
+    assert models.keys() == {"a", "b"}
+    model = models["b"]
+    assert model.tag == "t" and model.ndim == 8
+    assert model.train.shape == (90, 8) and model.validation.shape == (10, 8)
+    assert np.all(model.train[:, 0] >= 50) and np.all(model.validation[:, 0] >= 50)
+    assert np.all(model.train[:, 1] == 2.0)
+    assert not set(model.train[:, 0]) & set(model.validation[:, 0])

@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from .config import find_placeholders, load_config
+from .models import BaseGenerator, Particle
 
 ERDA_URL = "https://sid.erda.dk"
 ERDA_SHARE = "dd7pdnWvOQ"
@@ -75,7 +76,61 @@ def load_mcpl(
     return files
 
 
+MCPL_FEATURES = ["x", "y", "z", "ux", "uy", "uz", "time", "ekin"]
 MCPL_LABELS = ["x [cm]", "y [cm]", "z [cm]", "ux", "uy", "uz", "t [ms]", "E [meV]"]
+
+
+def read_mcpl(mcpl_file: Any, n_particles: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Read the first ``n_particles`` (all if ``None``) of an open MCPL file.
+
+    Returns the ``MCPL_FEATURES`` as columns of an ``(n, 8)`` array, with the
+    energy in meV, and the particle weights. The file is rewound afterwards.
+    """
+
+    data, weights = [], []
+    for block in mcpl_file.particle_blocks:
+        columns = [block.x, block.y, block.z, block.ux, block.uy, block.uz, block.time]
+        data.append(np.column_stack([*columns, 1e9 * block.ekin]))
+        weights.append(block.weight)
+        if n_particles is not None and sum(map(len, weights)) >= n_particles:
+            break
+    mcpl_file.rewind()
+    return np.concatenate(data)[:n_particles], np.concatenate(weights)[:n_particles]
+
+
+def train_models(
+    model_class: type[BaseGenerator],
+    mcpl_files: dict[str, Any],
+    n_particles: int | None = 1_000_000,
+    validation_fraction: float = 0.1,
+    seed: int = 0,
+    **model_kwargs: Any,
+) -> dict[str, BaseGenerator]:
+    """Train one ``model_class`` per MCPL file and return them keyed by file name.
+
+    Each file's first ``n_particles`` are split at random into training and
+    validation particles; each part is then resampled with replacement in
+    proportion to the weights, giving unweighted rows with the weighted
+    distribution. ``model_kwargs`` go to the model constructor.
+    """
+
+    # ponytail: resampling repeats heavy particles; pass weights to fit once models take them.
+    rng = np.random.default_rng(seed)
+    particle = Particle(MCPL_FEATURES, "neutron")
+    models = {}
+    for name, mcpl_file in mcpl_files.items():
+        data, weights = read_mcpl(mcpl_file, n_particles)
+        order = rng.permutation(len(data))
+        n_validation = int(len(data) * validation_fraction)
+        train, validation = (
+            data[rng.choice(rows, size=len(rows), p=weights[rows] / weights[rows].sum())]
+            for rows in (order[n_validation:], order[:n_validation])
+        )
+        print(f"training {model_class.__name__} on {name}: {len(train):,} rows")
+        model = model_class(particle, **model_kwargs)
+        model.fit(train, validation)
+        models[name] = model
+    return models
 
 
 def plot_mcpl_correlations(
@@ -93,16 +148,8 @@ def plot_mcpl_correlations(
 
     if not 1 <= n_vars <= len(MCPL_LABELS):
         raise ValueError(f"n_vars must be between 1 and {len(MCPL_LABELS)}")
-    data, weights = [], []
-    for block in mcpl_file.particle_blocks:
-        columns = [block.x, block.y, block.z, block.ux, block.uy, block.uz, block.time]
-        data.append(np.column_stack([*columns, 1e9 * block.ekin]))
-        weights.append(block.weight)
-        if sum(map(len, weights)) >= n_particles:
-            break
-    mcpl_file.rewind()
-    data = np.concatenate(data)[:n_particles, :n_vars]
-    weights = np.concatenate(weights)[:n_particles]
+    data, weights = read_mcpl(mcpl_file, n_particles)
+    data = data[:, :n_vars]
 
     fig, axes = plt.subplots(
         n_vars, n_vars, figsize=(2 * n_vars, 2 * n_vars), sharex="col", squeeze=False
