@@ -64,24 +64,6 @@ class VelocityField(nn.Module):
         return self.out(x)
 
 
-class Sampler(nn.Module):
-    """Integrate a velocity field from noise to data with Euler steps."""
-
-    def __init__(self, velocity_model: nn.Module, n_steps: int = 64) -> None:
-        super().__init__()
-        self.velocity = velocity_model
-        self.n_steps = n_steps
-        self.register_buffer(
-            "time_table", torch.linspace(0, 1, n_steps).view(n_steps, 1, 1)
-        )
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        dt = 1.0 / self.n_steps
-        for step in range(self.n_steps):
-            x = x + dt * self.velocity(x, self.time_table[step])
-        return x
-
-
 def flow_matching_loss(
     model: nn.Module, x0: torch.Tensor, x1: torch.Tensor, t: torch.Tensor
 ) -> torch.Tensor:
@@ -188,16 +170,23 @@ class ContinuousFlowMatching(BaseGenerator):
         self.model = ema
 
     def sample(self, n: int) -> np.ndarray:
-        sampler = Sampler(self.model, self.sampling_steps).to(self.device)
         batches = []
         with torch.no_grad():
             for start in range(0, n, 10_000):
                 noise = torch.randn(
                     (min(10_000, n - start), self.ndim), device=self.device
                 )
-                batches.append(sampler(noise).cpu().numpy())
+                batches.append(self._integrate(noise).cpu().numpy())
         samples = np.concatenate(batches) if batches else np.empty((0, self.ndim))
         return self.transform.inverse_transform(samples).astype(np.float32)
+
+    def _integrate(self, x: torch.Tensor) -> torch.Tensor:
+        """Integrate the velocity field from noise to data with Euler steps."""
+        dt = 1.0 / self.sampling_steps
+        times = torch.linspace(0, 1, self.sampling_steps, device=self.device)
+        for t in times:
+            x = x + dt * self.model(x, t.view(1, 1))
+        return x
 
     def _update_ema(self, ema: nn.Module, model: nn.Module) -> None:
         with torch.no_grad():
